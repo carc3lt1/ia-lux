@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  LUX_VERSION: v5.0.1
+  # SHA-256 del binario lux-linux-x86_64 publicado en el release de Lux. Se verifica ANTES de ejecutarlo.
+  LUX_SHA256: "6a168b9abc21e099239c683dc540a05ab9e0ec9f9d7e56cb504634e130cb47ad"
+
+jobs:
+  probar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Clonar el repositorio
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Descargar Lux ${{ env.LUX_VERSION }} y verificar SHA-256
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            -o ./lux "https://github.com/carc3lt1/lux-carc/releases/download/${LUX_VERSION}/lux-linux-x86_64"
+          echo "${LUX_SHA256}  ./lux" | sha256sum -c -
+          chmod +x ./lux
+
+      - name: Pruebas unitarias del núcleo
+        run: ./lux probar src/nucleo.lux
+
+      - name: Auditoría de permisos (sin puente, sin advertencias)
+        run: |
+          set -euo pipefail
+          ./lux auditar src/main.lux | tee auditoria.txt
+          grep -q 'puente    : no' auditoria.txt
+          grep -q 'Advertencias: ninguna' auditoria.txt
+
+      - name: Verificar construcción
+        run: ./lux construir --verificar
+
+      - name: Pruebas E2E (llama-server y Wikipedia falsos)
+        run: LUX="$PWD/lux" bash tests/e2e.sh

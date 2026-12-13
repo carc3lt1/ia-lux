@@ -1,0 +1,933 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..023fdd7
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,48 @@
++name: CI
++
++on:
++  push:
++    branches: [main]
++  pull_request:
++
++permissions:
++  contents: read
++
++env:
++  LUX_VERSION: v5.0.1
++  # SHA-256 del binario lux-linux-x86_64 publicado en el release de Lux. Se verifica ANTES de ejecutarlo.
++  LUX_SHA256: "6a168b9abc21e099239c683dc540a05ab9e0ec9f9d7e56cb504634e130cb47ad"
++
++jobs:
++  probar:
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    steps:
++      - name: Clonar el repositorio
++        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          persist-credentials: false
++
++      - name: Descargar Lux ${{ env.LUX_VERSION }} y verificar SHA-256
++        run: |
++          set -euo pipefail
++          curl --fail --silent --show-error --location --retry 3 \
++            -o ./lux "https://github.com/carc3lt1/lux-carc/releases/download/${LUX_VERSION}/lux-linux-x86_64"
++          echo "${LUX_SHA256}  ./lux" | sha256sum -c -
++          chmod +x ./lux
++
++      - name: Pruebas unitarias del núcleo
++        run: ./lux probar src/nucleo.lux
++
++      - name: Auditoría de permisos (sin puente, sin advertencias)
++        run: |
++          set -euo pipefail
++          ./lux auditar src/main.lux | tee auditoria.txt
++          grep -q 'puente    : no' auditoria.txt
++          grep -q 'Advertencias: ninguna' auditoria.txt
++
++      - name: Verificar construcción
++        run: ./lux construir --verificar
++
++      - name: Pruebas E2E (llama-server y Wikipedia falsos)
++        run: LUX="$PWD/lux" bash tests/e2e.sh
+diff --git a/.gitignore b/.gitignore
+index 04d13c7..667877e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -3,3 +3,6 @@ modelos/
+ *.wasm
+ *.luxb
+ target/
++dist/
++*.log
++__pycache__/
+diff --git a/README.md b/README.md
+index 28d77ca..425f62f 100644
+--- a/README.md
++++ b/README.md
+@@ -1,14 +1,61 @@
+ # ia-lux
+ 
+-Agente híbrido de IA local + acceso controlado a Internet escrito en **Lux v5.0.0** (WebAssembly) y conectado a **Qwen3-VL-4B** mediante `llama.cpp`.
++Agente de IA local con acceso controlado a Wikipedia, escrito en **Lux v5.0.1** (WebAssembly) y conectado a **Qwen3-VL-4B** mediante `llama.cpp`. Pensado para correr en Termux (Android).
+ 
+-## Arquitectura
+-- **Motor neuronal (`llama-server`):** Inferencia local de `Qwen3-VL-4B (Q4_K_M)` optimizada en CPU ARM con `--no-mmap` para evitar saturación gráfica en Android/Termux.
+-- **Agente y Sandbox (`src/main.lux`):** Binario WebAssembly compilado con Lux (`< 32 MB` de RAM) con lista blanca estricta de red (`127.0.0.1:8080` y `es.wikipedia.org:443`) y arena de memoria determinística (`memoria_marca` / `memoria_restaurar`).
++## Cómo funciona
++
++1. Escribes un tema o pregunta.
++2. El agente busca el artículo más relevante en `es.wikipedia.org` y trae su resumen (si falla, intenta el título tal cual).
++3. Se lo pasa a Qwen3-VL (vía `llama-server`) para que responda en 2 frases en español.
++
++## Arquitectura y seguridad
++
++| Pieza | Qué hace |
++|---|---|
++| `llama-server` (`scripts/iniciar_motor.sh`) | Inferencia local de `Qwen3-VL-4B (Q4_K_M)` en CPU ARM, con `--no-mmap`. |
++| `src/main.lux` | Agente: teclado, Wikipedia y motor local. Solo E/S. |
++| `src/nucleo.lux` | Lógica pura con pruebas: codificación de URL, JSON, interpretación de errores. |
++
++**Permisos reales** (`lux auditar src/main.lux`): `consola`, `teclado` y red **únicamente** a `es.wikipedia.org:443` y `127.0.0.1:8080`. No usa `pide puente`: el modelo se consulta con `http_peticion` dentro del sandbox de red de Lux, sin lanzar `curl` ni ningún proceso externo. (Hasta v0.1.0 sí usaba `pide puente` sin lista blanca, que Lux marca como *LIBRE*: permitía ejecutar cualquier binario del sistema.)
++
++## Uso
+ 
+-## Uso rápido
+ ```bash
+-lux auditar src/main.lux
+-lux construir --verificar
++# Sesión 1 de Termux: el motor (déjalo abierto hasta ver "server is listening")
++bash scripts/iniciar_motor.sh
++
++# Sesión 2: el agente
+ lux ejecutar --manifiesto lux.toml
+ ```
++
++Comandos dentro del agente: `/ayuda`, `/web` (activa o desactiva Wikipedia), `salir`.
++
++El modelo va en `modelos/Qwen3-VL-4B-Instruct-Q4_K_M.gguf` (o indica otro con `MODELO=/ruta.gguf`).
++
++## Solución de problemas
++
++| Mensaje | Causa y solución |
++|---|---|
++| `⚠ no hay ningún motor escuchando en 127.0.0.1:8080` | `llama-server` no está corriendo: `bash scripts/iniciar_motor.sh` en otra sesión. |
++| `⚠ el motor aún está cargando el modelo` | Espera a que `llama-server` termine de cargar y repite. |
++| `⚠ el modelo tardó más de 240 s …` | El móvil está al límite de RAM/CPU. Cierra otras apps, haz una pregunta más corta o baja `MAX_TOKENS` / sube `TIMEOUT_IA_MS` en `src/main.lux`. |
++| `⚠ el motor respondió HTTP …` | Se muestra el mensaje real de `llama-server`. |
++
++> **Histórico:** en v0.1.0 el síntoma `IA > Error puente (-1):` (con el error vacío) significaba que el `curl` lanzado por el puente superó el timeout y fue terminado. Además, `json_ruta` usaba `choices[0]…`, una sintaxis que Lux no admite (`choices.0…`), así que ninguna respuesta del modelo llegaba a mostrarse.
++
++## Pruebas
++
++```bash
++lux probar src/nucleo.lux        # 9 pruebas unitarias del núcleo puro
++lux auditar src/main.lux         # debe decir "puente : no" y "Advertencias: ninguna"
++lux construir --verificar        # verifica la construcción con el manifiesto
++bash tests/e2e.sh                # 30 comprobaciones E2E (necesita python3 y los puertos 8080/8081 libres)
++```
++
++`tests/e2e.sh` ejecuta el agente real contra un `llama-server` falso y una Wikipedia falsa (`tests/servidores_falsos.py`): flujo normal, codificación de URL, motor apagado, timeout, HTTP 500, JSON roto, respuesta vacía, entrada cerrada y permisos. El CI (`.github/workflows/ci.yml`) lo corre en cada *push* con el binario de Lux verificado por SHA-256.
++
++## Límites conocidos
++
++- Las URL de Wikipedia se codifican byte a byte (UTF-8); la consulta se recorta a 120 bytes y el contexto a 1200 para caber en `-c 2048`.
++- La respuesta del modelo no se transmite en *streaming*: en el móvil puede tardar decenas de segundos hasta aparecer.
++- El texto de Wikipedia se inserta en el *prompt*; el modelo no tiene herramientas ni acceso a archivos, así que un texto malicioso solo podría influir en lo que escribe, no ejecutar nada.
+diff --git a/lux.toml b/lux.toml
+index 7dcd286..5e435df 100644
+--- a/lux.toml
++++ b/lux.toml
+@@ -1,15 +1,15 @@
+ [proyecto]
+ nombre = "ia-lux"
+-version = "0.1.0"
++version = "0.2.0"
+ entrada = "src/main.lux"
+ 
+ [seguridad]
+ autor_firma = "CARC3LT"
++# Sin "puente": el agente ya no lanza procesos externos (antes usaba curl).
+ permisos_permitidos = [
+     "consola",
+     "teclado",
+-    "red",
+-    "puente"
++    "red"
+ ]
+ 
+ [limites]
+diff --git a/scripts/iniciar_motor.sh b/scripts/iniciar_motor.sh
+index 8d57bf2..9df5e83 100755
+--- a/scripts/iniciar_motor.sh
++++ b/scripts/iniciar_motor.sh
+@@ -1,6 +1,37 @@
+-#!/data/data/com.termux/files/usr/bin/bash
+-MODELO="$HOME/proyectos/ia-lux/modelos/Qwen3-VL-4B-Instruct-Q4_K_M.gguf"
++#!/usr/bin/env bash
++# Arranca llama-server (llama.cpp) con Qwen3-VL-4B para ia-lux.
++# Déjalo corriendo en una sesión de Termux y ejecuta el agente en otra:
++#     lux ejecutar --manifiesto lux.toml
++#
++# Variables opcionales:  MODELO=/ruta/modelo.gguf  HILOS=6  CONTEXTO=2048
++# (el puerto 8080 es fijo: es el único destino local que el agente tiene permitido)
++set -euo pipefail
+ 
+-llama-server -m "$MODELO" \
++RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
++MODELO="${MODELO:-$RAIZ/modelos/Qwen3-VL-4B-Instruct-Q4_K_M.gguf}"
++HILOS="${HILOS:-6}"
++CONTEXTO="${CONTEXTO:-2048}"
++
++if ! command -v llama-server >/dev/null 2>&1; then
++  echo "No encuentro 'llama-server'. En Termux: pkg install llama-cpp" >&2
++  exit 1
++fi
++
++if [ ! -f "$MODELO" ]; then
++  echo "No encuentro el modelo: $MODELO" >&2
++  echo "Colócalo ahí o indica otro con: MODELO=/ruta/modelo.gguf bash scripts/iniciar_motor.sh" >&2
++  exit 1
++fi
++
++if (echo > /dev/tcp/127.0.0.1/8080) 2>/dev/null; then
++  echo "Ya hay algo escuchando en 127.0.0.1:8080 (¿otro llama-server?). No se inicia otro." >&2
++  exit 1
++fi
++
++echo "Iniciando llama-server en 127.0.0.1:8080 (modelo: $(basename "$MODELO"), hilos: $HILOS, contexto: $CONTEXTO)"
++echo "Espera a ver 'server is listening' antes de preguntar; mientras carga, el agente avisará que está cargando."
++
++# --no-mmap: carga el modelo entero en RAM (evita la saturación gráfica en Android/Termux).
++exec llama-server -m "$MODELO" \
+   --host 127.0.0.1 --port 8080 \
+-  --no-warmup -fa on -t 6 -c 2048
++  --no-warmup --no-mmap -fa on -t "$HILOS" -c "$CONTEXTO"
+diff --git a/src/main.lux b/src/main.lux
+index 910103a..0716521 100644
+--- a/src/main.lux
++++ b/src/main.lux
+@@ -1,56 +1,121 @@
++// =========================================================================
++// ia-lux · agente local (Qwen3-VL vía llama-server) + Wikipedia con lista blanca
++//
++// Permisos: SOLO consola, teclado y dos destinos de red. No usa `pide puente`:
++// el modelo se consulta con http_peticion (sandbox de red), sin lanzar `curl`.
++// La lógica pura y sus pruebas están en nucleo.lux.
++// =========================================================================
++
+ pide consola
+ pide teclado
+ pide red "es.wikipedia.org:443"
+-pide puente
+-
+-funcion consultar_wiki(tema: texto) -> texto {
+-    sea sub = "es."
+-    sea dominio = "https://" + sub + "wikipedia.org"
+-    sea ruta = "/api/rest_v1/page/summary/" + tema
+-    sea hdrs: mapa<texto> = { "User-Agent": "ia-lux/0.1 (Termux)" }
+-    sea res = http_peticion("GET", dominio + ruta, hdrs, "", 8000)
+-    si res["ok"] == "verdadero" y res["estado"] == "200" {
+-        sea datos = json_a_mapa(res["cuerpo"])
+-        si contiene(datos, "extract") {
+-            retorna datos["extract"]
++pide red "127.0.0.1:8080"
++
++importar "nucleo.lux"
++
++fijo WIKI_BASE = "https://es.wikipedia.org"
++fijo MOTOR_BASE = "http://127.0.0.1:8080"
++fijo USER_AGENT = "ia-lux/0.2 (+https://github.com/carc3lt1/ia-lux)"
++fijo MAX_TOKENS = 100
++fijo TIMEOUT_IA_MS = 240000
++fijo TIMEOUT_WIKI_MS = 8000
++fijo MAX_CONSULTA_BYTES = 120
++fijo MAX_CONTEXTO_BYTES = 1200
++fijo MAX_LINEAS_VACIAS = 20
++
++fijo AYUDA = "Comandos: /ayuda  /web (activa o desactiva Wikipedia)  salir\nCualquier otro texto se consulta en Wikipedia y se resume con Qwen3-VL."
++
++funcion consultar_wiki(consulta: texto) -> texto {
++    sea hdrs: mapa<texto> = { "User-Agent": USER_AGENT, "Accept": "application/json" }
++
++    // 1) El artículo más relevante (admite preguntas y frases, no solo títulos exactos).
++    sea clave: texto = consulta
++    sea busq = http_peticion("GET", WIKI_BASE + "/w/rest.php/v1/search/page?limit=1&q=" + codificar_consulta(consulta), hdrs, "", TIMEOUT_WIKI_MS)
++    si busq["ok"] == "verdadero" y busq["estado"] == "200" {
++        sea encontrada: texto = extraer_clave_busqueda(busq["cuerpo"])
++        si encontrada != "" {
++            clave = encontrada
+         }
+     }
++
++    // 2) Resumen del artículo. La clave se codifica UNA vez (nunca llega cruda a la URL).
++    sea res = http_peticion("GET", WIKI_BASE + "/api/rest_v1/page/summary/" + codificar_segmento(clave), hdrs, "", TIMEOUT_WIKI_MS)
++    si res["ok"] == "verdadero" y res["estado"] == "200" {
++        retorna recortar_utf8(extraer_resumen(res["cuerpo"]), MAX_CONTEXTO_BYTES)
++    }
+     retorna ""
+ }
+ 
+ funcion inferir_local(prompt: texto) -> texto {
+-    sea msg_json = mapa_a_json({ "role": "user", "content": prompt })
+-    sea cuerpo = "{\"messages\":[" + msg_json + "],\"max_tokens\":100,\"temperature\":0.6}"
+-    sea ip_local = "127.0.0.1"
+-    sea endpoint = "http://" + ip_local + ":8080/v1/chat/completions"
+-    sea r = puente_ejecutar("curl", ["-s", "-X", "POST", endpoint, "-H", "Content-Type: application/json", "-d", cuerpo], "", 120000)
+-    si r["salida"] != "" {
+-        retorna json_ruta(r["salida"], "choices[0].message.content")
++    sea hdrs: mapa<texto> = { "Content-Type": "application/json" }
++    sea r = http_peticion("POST", MOTOR_BASE + "/v1/chat/completions", hdrs, construir_cuerpo(prompt, MAX_TOKENS), TIMEOUT_IA_MS)
++    si r["ok"] == "verdadero" y r["estado"] == "200" {
++        sea e: mapa<texto> = extraer_respuesta(r["cuerpo"])
++        si e["ok"] == "verdadero" {
++            retorna e["texto"]
++        }
++        retorna "⚠ " + e["texto"]
++    }
++    retorna "⚠ " + describir_fallo(campo(r, "estado"), campo(r, "error"), campo(r, "cuerpo"), TIMEOUT_IA_MS / 1000)
++}
++
++// Mensaje de arranque: ¿responde llama-server? (llama-server expone GET /health)
++funcion estado_motor() -> texto {
++    sea h: mapa<texto> = {}
++    sea r = http_peticion("GET", MOTOR_BASE + "/health", h, "", 3000)
++    si r["ok"] == "verdadero" y r["estado"] == "200" {
++        retorna "[Lux] Motor Qwen3-VL listo en 127.0.0.1:8080."
+     }
+-    retorna "Error puente (" + r["codigo"] + "): " + r["error"]
++    retorna "[Lux] Aviso: " + describir_fallo(campo(r, "estado"), campo(r, "error"), campo(r, "cuerpo"), TIMEOUT_IA_MS / 1000)
+ }
+ 
+-muestra "=== Agente IA-LUX activo (escribe 'salir' para terminar) ==="
++muestra "=== Agente IA-LUX activo (escribe /ayuda o 'salir') ==="
++muestra estado_motor()
++
+ sea activo = verdadero
++sea web = verdadero
++sea vacias = 0
+ 
+ mientras activo {
++    // La arena se reinicia en cada vuelta: aquí fuera solo viven booleanos y enteros.
+     sea marca = memoria_marca()
+     muestra "\nTu > "
+-    sea entrada = recortar(leer())
+-
+-    si entrada == "salir" {
+-        activo = falso
+-    } sino si entrada != "" {
+-        muestra "[Lux] Consultando internet..."
+-        sea contexto = consultar_wiki(entrada)
+-        sea prompt_final = entrada
+-        si contexto != "" {
+-            muestra "[Lux] Dato web encontrado. Procesando con Qwen3-VL..."
+-            prompt_final = "Dato real: " + contexto + "\nResume en 2 frases cortas en español:"
++    sea entrada: texto = normalizar_consulta(leer(), MAX_CONSULTA_BYTES)
++
++    si entrada == "" {
++        // leer() devuelve "" tanto con Enter como con la entrada cerrada (Ctrl-D, tubería).
++        vacias = vacias + 1
++        si vacias >= MAX_LINEAS_VACIAS {
++            muestra "[Lux] Entrada cerrada. Saliendo."
++            activo = falso
++        }
++    } sino {
++        vacias = 0
++        sea orden: texto = clasificar_orden(entrada)
++        si orden == "salir" {
++            activo = falso
++        } sino si orden == "ayuda" {
++            muestra AYUDA
++        } sino si orden == "web" {
++            web = no web
++            si web {
++                muestra "[Lux] Wikipedia ACTIVADA."
++            } sino {
++                muestra "[Lux] Wikipedia DESACTIVADA (solo modelo local)."
++            }
+         } sino {
+-            muestra "[Lux] Procesando directo con Qwen3-VL..."
++            sea contexto: texto = ""
++            si web {
++                muestra "[Lux] Consultando Wikipedia..."
++                contexto = consultar_wiki(entrada)
++            }
++            si contexto != "" {
++                muestra "[Lux] Dato web encontrado. Procesando con Qwen3-VL..."
++            } sino {
++                muestra "[Lux] Procesando directo con Qwen3-VL (puede tardar en el móvil)..."
++            }
++            muestra "IA > " + inferir_local(construir_prompt(entrada, contexto))
+         }
+-        muestra "IA > " + inferir_local(prompt_final)
+     }
+     memoria_restaurar(marca)
+ }
+diff --git a/src/nucleo.lux b/src/nucleo.lux
+new file mode 100644
+index 0000000..6cd24c8
+--- /dev/null
++++ b/src/nucleo.lux
+@@ -0,0 +1,295 @@
++// =========================================================================
++// ia-lux · núcleo puro (sin E/S, sin permisos)
++//
++// Todo lo que NO toca red ni teclado vive aquí para poder probarlo con:
++//     lux probar src/nucleo.lux
++// main.lux lo importa y solo añade la E/S (teclado, Wikipedia, llama-server).
++//
++// Nota: en Lux los textos se indexan por BYTES (no por caracteres). Por eso
++// la codificación y el recorte trabajan con a_bytes() y respetan UTF-8.
++// =========================================================================
++
++funcion campo(m: mapa<texto>, clave: texto) -> texto {
++    si contiene(m, clave) {
++        retorna m[clave]
++    }
++    retorna ""
++}
++
++// ---------- Codificación segura de URLs ----------
++
++funcion hex2(n: entero) -> texto {
++    retorna subcadena("0123456789ABCDEF", n / 16, n / 16 + 1) + subcadena("0123456789ABCDEF", n % 16, n % 16 + 1)
++}
++
++// Letras ASCII, dígitos y - . _ ~ (RFC 3986 "unreserved").
++funcion es_no_reservado(b: entero) -> booleano {
++    retorna (b >= 48 y b <= 57) o (b >= 65 y b <= 90) o (b >= 97 y b <= 122) o b == 45 o b == 46 o b == 95 o b == 126
++}
++
++// Codifica en porcentaje cada byte no reservado (UTF-8 incluido). Evita que la
++// entrada del usuario cambie la ruta/consulta: "/", "?", "#", "%", espacios...
++// `espacio` es lo que sustituye al espacio: "_" en rutas de Wikipedia, "%20" en consultas.
++funcion codificar(t: texto, espacio: texto) -> texto {
++    sea datos = a_bytes(t)
++    sea n: entero = longitud(datos)
++    sea salida: texto = ""
++    sea i: entero = 0
++    mientras i < n {
++        sea b: entero = datos[i]
++        si es_no_reservado(b) {
++            salida = salida + subcadena(t, i, i + 1)
++        } sino si b == 32 {
++            salida = salida + espacio
++        } sino {
++            salida = salida + "%" + hex2(b)
++        }
++        i = i + 1
++    }
++    retorna salida
++}
++
++funcion codificar_segmento(t: texto) -> texto {
++    retorna codificar(t, "_")
++}
++
++funcion codificar_consulta(t: texto) -> texto {
++    retorna codificar(t, "%20")
++}
++
++// ---------- Entrada del usuario ----------
++
++// Corta a `max_bytes` sin partir un carácter UTF-8 (0x80-0xBF son bytes de continuación).
++funcion recortar_utf8(t: texto, max_bytes: entero) -> texto {
++    sea datos = a_bytes(t)
++    sea n: entero = longitud(datos)
++    si n <= max_bytes {
++        retorna t
++    }
++    sea corte: entero = max_bytes
++    mientras corte > 0 y datos[corte] >= 128 y datos[corte] < 192 {
++        corte = corte - 1
++    }
++    retorna subcadena(t, 0, corte)
++}
++
++funcion normalizar_consulta(entrada: texto, max_bytes: entero) -> texto {
++    sea limpio: texto = reemplazar(entrada, "\t", " ")
++    limpio = reemplazar(limpio, "\r", " ")
++    limpio = recortar(limpio)
++    mientras contiene_texto(limpio, "  ") {
++        limpio = reemplazar(limpio, "  ", " ")
++    }
++    retorna recortar(recortar_utf8(limpio, max_bytes))
++}
++
++// "salir" | "ayuda" | "web" | "" (no es una orden: es una pregunta).
++funcion clasificar_orden(entrada: texto) -> texto {
++    sea m: texto = a_minusculas(recortar(entrada))
++    si m == "salir" o m == "/salir" o m == "exit" {
++        retorna "salir"
++    }
++    si m == "/ayuda" {
++        retorna "ayuda"
++    }
++    si m == "/web" {
++        retorna "web"
++    }
++    retorna ""
++}
++
++// ---------- Petición al motor (llama-server, API compatible con OpenAI) ----------
++
++funcion construir_cuerpo(prompt: texto, max_tokens: entero) -> texto {
++    sea sistema: texto = mapa_a_json({ "role": "system", "content": "Eres un asistente breve. Responde siempre en español neutro, claro y sin rodeos." })
++    sea usuario: texto = mapa_a_json({ "role": "user", "content": prompt })
++    retorna "{\"messages\":[" + sistema + "," + usuario + "],\"max_tokens\":" + a_texto(max_tokens) + ",\"temperature\":0.6,\"stream\":false}"
++}
++
++funcion construir_prompt(entrada: texto, contexto: texto) -> texto {
++    si contexto == "" {
++        retorna entrada
++    }
++    retorna "Tema: " + entrada + "\nDato real de Wikipedia: " + contexto + "\nUsando solo ese dato, responde en 2 frases cortas en español:"
++}
++
++// Mensaje de error que llama-server devuelve como {"error":{"message":"..."}}.
++funcion mensaje_error_servidor(cuerpo: texto) -> texto {
++    sea msg: texto = "respuesta no válida (no es el JSON esperado)"
++    intentar {
++        msg = json_ruta(cuerpo, "error.message")
++    } capturar e {
++        msg = "respuesta no válida (no es el JSON esperado)"
++    }
++    retorna msg
++}
++
++// Devuelve { ok: "verdadero"|"falso", texto: ... }. Nunca lanza.
++funcion extraer_respuesta(cuerpo: texto) -> mapa<texto> {
++    sea res: mapa<texto> = {}
++    res["ok"] = "falso"
++    res["texto"] = mensaje_error_servidor(cuerpo)
++    intentar {
++        sea txt: texto = recortar(json_ruta(cuerpo, "choices.0.message.content"))
++        // Por si el modelo emite su razonamiento entre <think>...</think>.
++        si contiene_texto(txt, "</think>") {
++            sea partes: lista<texto> = dividir(txt, "</think>")
++            txt = recortar(partes[longitud(partes) - 1])
++        }
++        si txt == "" {
++            res["texto"] = "el modelo devolvió una respuesta vacía"
++        } sino {
++            res["ok"] = "verdadero"
++            res["texto"] = txt
++        }
++    } capturar e {
++        res["ok"] = "falso"
++    }
++    retorna res
++}
++
++// Traduce un fallo de http_peticion a un mensaje accionable.
++funcion describir_fallo(estado: texto, error: texto, cuerpo: texto, timeout_s: entero) -> texto {
++    sea e: texto = a_minusculas(error)
++    si estado == "503" {
++        retorna "el motor aún está cargando el modelo; espera unos segundos y repite"
++    }
++    si contiene_texto(e, "refused") {
++        retorna "no hay ningún motor escuchando en 127.0.0.1:8080. Inícialo en otra sesión de Termux con: bash scripts/iniciar_motor.sh"
++    }
++    si contiene_texto(e, "temporarily unavailable") o contiene_texto(e, "timed out") o contiene_texto(e, "timeout") {
++        retorna "el modelo tardó más de " + a_texto(timeout_s) + " s en responder (el móvil puede estar corto de RAM/CPU). Prueba una pregunta más corta o baja MAX_TOKENS en src/main.lux"
++    }
++    si estado != "" y estado != "0" y estado != "200" {
++        retorna "el motor respondió HTTP " + estado + ": " + mensaje_error_servidor(cuerpo)
++    }
++    retorna "no se pudo contactar al motor: " + error
++}
++
++// ---------- Wikipedia ----------
++
++// Primer resultado de /w/rest.php/v1/search/page -> clave del artículo ("" si no hay).
++funcion extraer_clave_busqueda(cuerpo: texto) -> texto {
++    sea clave: texto = ""
++    intentar {
++        clave = recortar(json_ruta(cuerpo, "pages.0.key"))
++    } capturar e {
++        clave = ""
++    }
++    retorna clave
++}
++
++// Extracto de /api/rest_v1/page/summary/<clave>; "" si falta o es una página de desambiguación.
++funcion extraer_resumen(cuerpo: texto) -> texto {
++    sea extracto: texto = ""
++    intentar {
++        sea tipo: texto = ""
++        intentar {
++            tipo = json_ruta(cuerpo, "type")
++        } capturar e1 {
++            tipo = ""
++        }
++        si tipo != "disambiguation" {
++            extracto = recortar(json_ruta(cuerpo, "extract"))
++        }
++    } capturar e {
++        extracto = ""
++    }
++    retorna extracto
++}
++
++// ---------- Pruebas (lux probar src/nucleo.lux) ----------
++
++funcion prueba_codificar_urls() {
++    afirmar_igual(codificar_segmento("Guatemala"), "Guatemala")
++    afirmar_igual(codificar_segmento("historia de guatemala"), "historia_de_guatemala")
++    afirmar_igual(codificar_segmento("México"), "M%C3%A9xico")
++    afirmar_igual(codificar_segmento("a/b?c#d%e"), "a%2Fb%3Fc%23d%25e")
++    afirmar_igual(codificar_segmento("../../etc/passwd"), "..%2F..%2Fetc%2Fpasswd")
++    afirmar_igual(codificar_segmento("AC/DC (banda)"), "AC%2FDC_%28banda%29")
++    afirmar_igual(codificar_consulta("¿qué es la ñ?"), "%C2%BFqu%C3%A9%20es%20la%20%C3%B1%3F")
++    afirmar_igual(codificar_consulta("a&b=c"), "a%26b%3Dc")
++    afirmar_igual(codificar_segmento(""), "")
++}
++
++funcion prueba_recorte_utf8() {
++    afirmar_igual(recortar_utf8("México", 3), "Mé")
++    afirmar_igual(recortar_utf8("México", 2), "M")
++    afirmar_igual(recortar_utf8("México", 99), "México")
++    afirmar_igual(recortar_utf8("ñandú", 1), "")
++    afirmar_igual(recortar_utf8("abc", 0), "")
++}
++
++funcion prueba_normalizar_consulta() {
++    afirmar_igual(normalizar_consulta("  hola \t  mundo  ", 50), "hola mundo")
++    afirmar_igual(normalizar_consulta("", 50), "")
++    afirmar_igual(normalizar_consulta("   ", 50), "")
++    afirmar_igual(normalizar_consulta("México lindo", 3), "Mé")
++}
++
++funcion prueba_clasificar_orden() {
++    afirmar_igual(clasificar_orden("salir"), "salir")
++    afirmar_igual(clasificar_orden("  SALIR "), "salir")
++    afirmar_igual(clasificar_orden("/salir"), "salir")
++    afirmar_igual(clasificar_orden("exit"), "salir")
++    afirmar_igual(clasificar_orden("/ayuda"), "ayuda")
++    afirmar_igual(clasificar_orden("/web"), "web")
++    afirmar_igual(clasificar_orden("ayuda"), "")
++    afirmar_igual(clasificar_orden("quiero salir de dudas"), "")
++}
++
++funcion prueba_cuerpo_json_ida_y_vuelta() {
++    sea raro: texto = "Dijo \"hola\"\ny\\adiós, ñandú 🙂"
++    sea cuerpo: texto = construir_cuerpo(raro, 100)
++    afirmar_igual(json_ruta(cuerpo, "messages.1.content"), raro)
++    afirmar_igual(json_ruta(cuerpo, "messages.1.role"), "user")
++    afirmar_igual(json_ruta(cuerpo, "messages.0.role"), "system")
++    afirmar_igual(json_ruta(cuerpo, "max_tokens"), "100")
++    afirmar_igual(json_ruta(cuerpo, "stream"), "false")
++}
++
++funcion prueba_construir_prompt() {
++    afirmar_igual(construir_prompt("hola", ""), "hola")
++    sea p: texto = construir_prompt("guatemala", "País de Centroamérica.")
++    afirmar(contiene_texto(p, "Tema: guatemala"), "incluye el tema")
++    afirmar(contiene_texto(p, "País de Centroamérica."), "incluye el dato")
++}
++
++funcion prueba_extraer_respuesta() {
++    sea ok: mapa<texto> = extraer_respuesta("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"  Hola mundo  \"}}]}")
++    afirmar_igual(ok["ok"], "verdadero")
++    afirmar_igual(ok["texto"], "Hola mundo")
++
++    sea pensado: mapa<texto> = extraer_respuesta("{\"choices\":[{\"message\":{\"content\":\"<think>dudando</think>\\n\\nRespuesta final\"}}]}")
++    afirmar_igual(pensado["texto"], "Respuesta final")
++
++    sea sin_texto: mapa<texto> = extraer_respuesta("{\"choices\":[{\"message\":{\"content\":\"\"}}]}")
++    afirmar_igual(sin_texto["ok"], "falso")
++    afirmar(contiene_texto(sin_texto["texto"], "vacía"), "avisa de respuesta vacía")
++
++    sea err: mapa<texto> = extraer_respuesta("{\"error\":{\"code\":503,\"message\":\"Loading model\"}}")
++    afirmar_igual(err["ok"], "falso")
++    afirmar_igual(err["texto"], "Loading model")
++
++    sea basura: mapa<texto> = extraer_respuesta("<html>no es json</html>")
++    afirmar_igual(basura["ok"], "falso")
++    afirmar(contiene_texto(basura["texto"], "no válida"), "JSON roto no tumba el programa")
++}
++
++funcion prueba_describir_fallo() {
++    afirmar(contiene_texto(describir_fallo("0", "error al conectar 'http://127.0.0.1:8080/x': Connection refused (os error 111)", "", 240), "iniciar_motor.sh"), "motor apagado")
++    afirmar(contiene_texto(describir_fallo("0", "error leyendo respuesta HTTP: Resource temporarily unavailable (os error 11)", "", 240), "240 s"), "timeout")
++    afirmar(contiene_texto(describir_fallo("503", "", "", 240), "cargando"), "503")
++    afirmar(contiene_texto(describir_fallo("500", "", "{\"error\":{\"message\":\"boom\"}}", 240), "HTTP 500: boom"), "5xx con mensaje")
++    afirmar(contiene_texto(describir_fallo("0", "algo raro", "", 240), "algo raro"), "genérico")
++}
++
++funcion prueba_wikipedia() {
++    afirmar_igual(extraer_clave_busqueda("{\"pages\":[{\"id\":1,\"key\":\"Historia_de_Guatemala\",\"title\":\"Historia de Guatemala\"}]}"), "Historia_de_Guatemala")
++    afirmar_igual(extraer_clave_busqueda("{\"pages\":[]}"), "")
++    afirmar_igual(extraer_clave_busqueda("no es json"), "")
++    afirmar_igual(extraer_resumen("{\"type\":\"standard\",\"title\":\"Guatemala\",\"extract\":\"Guatemala es un país.\"}"), "Guatemala es un país.")
++    afirmar_igual(extraer_resumen("{\"type\":\"disambiguation\",\"extract\":\"Hola puede referirse a:\"}"), "")
++    afirmar_igual(extraer_resumen("{\"type\":\"standard\"}"), "")
++    afirmar_igual(extraer_resumen("<html>"), "")
++}
+diff --git a/tests/e2e.sh b/tests/e2e.sh
+new file mode 100755
+index 0000000..ce52816
+--- /dev/null
++++ b/tests/e2e.sh
+@@ -0,0 +1,139 @@
++#!/usr/bin/env bash
++# Pruebas de integración de ia-lux: ejecuta el agente REAL (lux ejecutar) contra un
++# llama-server falso y una Wikipedia falsa. No necesita modelo ni internet.
++#
++#   LUX=/ruta/a/lux bash tests/e2e.sh        (por defecto usa `lux` del PATH)
++#
++# Requiere python3 y los puertos 8080 y 8081 libres.
++set -uo pipefail
++
++RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
++LUX="${LUX:-lux}"
++TMP="$(mktemp -d)"
++FALLOS=0
++PASOS=0
++SERVIDOR_PID=""
++
++parar_servidor() {
++  if [ -n "$SERVIDOR_PID" ]; then
++    kill "$SERVIDOR_PID" 2>/dev/null
++    wait "$SERVIDOR_PID" 2>/dev/null
++    SERVIDOR_PID=""
++  fi
++}
++limpiar() { parar_servidor; rm -rf "$TMP"; }
++trap limpiar EXIT
++
++ok()   { PASOS=$((PASOS + 1)); printf '  [OK] %s\n' "$1"; }
++fallo() { PASOS=$((PASOS + 1)); FALLOS=$((FALLOS + 1)); printf '  [FALLO] %s\n' "$1"; }
++
++contiene() {      # contiene "<texto>" "<patrón literal>" "<descripción>"
++  if printf '%s' "$1" | grep -qF -- "$2"; then ok "$3"; else fallo "$3 (falta: $2)"; fi
++}
++no_contiene() {   # no_contiene "<texto>" "<patrón literal>" "<descripción>"
++  if printf '%s' "$1" | grep -qF -- "$2"; then fallo "$3 (aparece: $2)"; else ok "$3"; fi
++}
++
++# Copia de prueba: Wikipedia y el timeout apuntan a los servidores falsos.
++PROYECTO="$TMP/proyecto"
++mkdir -p "$PROYECTO"
++cp -r "$RAIZ/src" "$RAIZ/lux.toml" "$PROYECTO/"
++sed -i \
++  -e 's|^fijo WIKI_BASE = "https://es.wikipedia.org"|fijo WIKI_BASE = "http://127.0.0.1:8081"|' \
++  -e 's|^pide red "es.wikipedia.org:443"|pide red "127.0.0.1:8081"|' \
++  -e 's|^fijo TIMEOUT_IA_MS = 240000|fijo TIMEOUT_IA_MS = 1500|' \
++  "$PROYECTO/src/main.lux"
++for patron in 'http://127.0.0.1:8081"' 'pide red "127.0.0.1:8081"' 'TIMEOUT_IA_MS = 1500'; do
++  grep -qF "$patron" "$PROYECTO/src/main.lux" || { echo "No se pudo preparar la copia de prueba ($patron)"; exit 2; }
++done
++
++arrancar() {      # arrancar <modo-ia>
++  parar_servidor
++  : > "$TMP/ia.jsonl"; : > "$TMP/wiki.log"
++  python3 "$RAIZ/tests/servidores_falsos.py" --modo-ia "$1" --log-ia "$TMP/ia.jsonl" --log-wiki "$TMP/wiki.log" &
++  SERVIDOR_PID=$!
++  for _ in $(seq 1 50); do
++    (echo > /dev/tcp/127.0.0.1/8081) 2>/dev/null && return 0
++    sleep 0.1
++  done
++  echo "Los servidores falsos no arrancaron (¿puertos 8080/8081 ocupados?)"; exit 2
++}
++
++agente() {        # agente "<líneas de entrada>"   (salida del agente en stdout)
++  (cd "$PROYECTO" && printf '%b' "$1" | timeout 60 "$LUX" ejecutar --manifiesto lux.toml 2>&1)
++}
++
++echo "== 1. Flujo normal, Wikipedia y comando /web"
++arrancar ok
++S="$(agente 'guatemala\n/web\nguatemala\nsalir\n')"
++contiene "$S" "Motor Qwen3-VL listo" "chequeo de salud al arrancar"
++contiene "$S" "Dato web encontrado" "usa el dato de Wikipedia"
++contiene "$S" "IA > RESPUESTA[" "muestra la respuesta del modelo (antes: se caía con 'clave no encontrada')"
++contiene "$S" "Guatemala es un país de América Central." "el extracto llega al prompt"
++contiene "$S" "Wikipedia DESACTIVADA" "/web desactiva Wikipedia"
++no_contiene "$S" "Error:" "sin errores no capturados"
++[ "$(grep -c '/summary/' "$TMP/wiki.log")" = "1" ] && ok "con /web apagado no consulta Wikipedia" || fallo "con /web apagado no consulta Wikipedia"
++
++echo "== 2. Las URL se codifican (espacios, tildes, / ? #)"
++arrancar ok
++agente 'historia de guatemala\nMéxico\n../../etc/passwd\na/b?c#d\nsalir\n' > /dev/null
++LOG="$(cat "$TMP/wiki.log")"
++contiene "$LOG" "q=historia%20de%20guatemala" "espacios -> %20 en la búsqueda"
++contiene "$LOG" "q=M%C3%A9xico" "tildes -> UTF-8 percent-encoding"
++contiene "$LOG" "q=..%2F..%2Fetc%2Fpasswd" "'/' del usuario no altera la ruta"
++contiene "$LOG" "q=a%2Fb%3Fc%23d" "'?' y '#' del usuario no alteran la consulta"
++contiene "$LOG" "/summary/Historia_de_Guatemala" "resumen del artículo encontrado"
++contiene "$LOG" "/summary/M%C3%A9xico" "clave con tilde codificada una sola vez"
++no_contiene "$LOG" "/summary/../" "sin recorrido de directorios"
++
++echo "== 3. Cuerpo JSON válido con comillas, barra invertida y tildes"
++arrancar ok
++S="$(agente 'di "hola" y \\\\ adiós ñandú\nsalir\n')"
++contiene "$S" "IA > RESPUESTA[" "el servidor aceptó el JSON (si fuera inválido respondería 400)"
++no_contiene "$S" "HTTP 400" "sin error 400"
++
++echo "== 4. Motor apagado (nadie escucha en 8080)"
++arrancar ninguno
++S="$(agente 'hola\nsalir\n')"
++contiene "$S" "Aviso: no hay ningún motor escuchando" "aviso claro al arrancar"
++contiene "$S" "IA > ⚠ no hay ningún motor escuchando" "error accionable en vez de 'Error puente (-1):'"
++contiene "$S" "iniciar_motor.sh" "indica cómo arrancarlo"
++no_contiene "$S" "Error:" "el programa no se cae"
++
++echo "== 5. Motor lento (timeout)  [era el 'Error puente (-1):' vacío]"
++arrancar lento
++S="$(agente 'hola\nsalir\n')"
++contiene "$S" "tardó más de 1 s" "mensaje de timeout explícito"
++no_contiene "$S" "Error puente" "ya no existe el mensaje opaco"
++
++echo "== 6. Motor responde HTTP 500, JSON roto y respuesta vacía (y el bucle sigue)"
++arrancar http500
++S="$(agente 'hola\nsalir\n')"
++contiene "$S" "HTTP 500: modelo cargando" "muestra el mensaje real del servidor"
++arrancar jsonroto
++S="$(agente 'hola\notra\nsalir\n')"
++contiene "$S" "respuesta no válida" "JSON roto no tumba el agente"
++[ "$(printf '%s' "$S" | grep -c 'IA >')" = "2" ] && ok "tras el error sigue atendiendo preguntas" || fallo "tras el error sigue atendiendo preguntas"
++arrancar vacio
++S="$(agente 'hola\nsalir\n')"
++contiene "$S" "respuesta vacía" "respuesta vacía explicada"
++
++echo "== 7. Entrada cerrada (EOF) no gira sin fin"
++arrancar ok
++S="$( (cd "$PROYECTO" && timeout 30 "$LUX" ejecutar --manifiesto lux.toml < /dev/null 2>&1) )"
++contiene "$S" "Entrada cerrada. Saliendo." "termina solo al cerrarse stdin"
++
++echo "== 8. Permisos mínimos"
++parar_servidor
++A="$(cd "$RAIZ" && "$LUX" auditar src/main.lux 2>&1)"
++contiene "$A" "puente    : no" "sin 'pide puente'"
++contiene "$A" "Advertencias: ninguna" "sin advertencias del auditor"
++contiene "$A" 'red     : restringido a ["es.wikipedia.org:443", "127.0.0.1:8080"]' "red limitada a Wikipedia y al motor local"
++
++echo
++if [ "$FALLOS" -eq 0 ]; then
++  echo "Resultado E2E: $PASOS/$PASOS comprobaciones aprobadas"
++else
++  echo "Resultado E2E: $FALLOS fallo(s) de $PASOS comprobaciones"
++  exit 1
++fi
+diff --git a/tests/servidores_falsos.py b/tests/servidores_falsos.py
+new file mode 100755
+index 0000000..195bffb
+--- /dev/null
++++ b/tests/servidores_falsos.py
+@@ -0,0 +1,114 @@
++#!/usr/bin/env python3
++"""Servidores falsos para probar ia-lux sin modelo ni internet.
++
++  - llama-server falso en 127.0.0.1:8080 (GET /health, POST /v1/chat/completions)
++  - Wikipedia falsa en 127.0.0.1:8081 (búsqueda + resumen, mismo formato JSON que la real)
++
++Uso:
++  python3 tests/servidores_falsos.py --modo-ia ok --log-ia ia.jsonl --log-wiki wiki.log
++Modos de --modo-ia: ok | lento | http500 | jsonroto | vacio | ninguno (no levanta el motor)
++Cada petición recibida se registra: la línea de petición cruda en --log-wiki y el
++cuerpo JSON en --log-ia, para poder comprobar QUÉ envía ia-lux, no solo qué muestra.
++"""
++import argparse
++import json
++import threading
++import time
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from urllib.parse import parse_qs, unquote, urlsplit
++
++ARTICULOS = {
++    "Guatemala": "Guatemala es un país de América Central.",
++    "Historia_de_Guatemala": "La historia de Guatemala abarca más de tres mil años.",
++    "México": "México es un país de América del Norte.",
++}
++
++
++def responder(h, codigo, cuerpo, crudo=None):
++    datos = crudo if crudo is not None else json.dumps(cuerpo, ensure_ascii=False).encode()
++    h.send_response(codigo)
++    h.send_header("Content-Type", "application/json; charset=utf-8")
++    h.send_header("Content-Length", str(len(datos)))
++    h.end_headers()
++    h.wfile.write(datos)
++
++
++def crear_ia(modo, log):
++    class IA(BaseHTTPRequestHandler):
++        def log_message(self, *a):
++            pass
++
++        def do_GET(self):
++            if self.path == "/health":
++                return responder(self, 200, {"status": "ok"})
++            responder(self, 404, {"error": {"message": "no existe"}})
++
++        def do_POST(self):
++            n = int(self.headers.get("Content-Length", "0"))
++            cuerpo = self.rfile.read(n).decode("utf-8", "replace")
++            with open(log, "a", encoding="utf-8") as f:
++                f.write(json.dumps({"path": self.path, "body": cuerpo}, ensure_ascii=False) + "\n")
++            if modo == "lento":
++                time.sleep(60)
++            if modo == "http500":
++                return responder(self, 500, {"error": {"message": "modelo cargando", "code": 500}})
++            if modo == "jsonroto":
++                return responder(self, 200, None, crudo=b"<html>no es json</html>")
++            if modo == "vacio":
++                return responder(self, 200, {"choices": [{"message": {"role": "assistant", "content": ""}}]})
++            try:
++                ultimo = json.loads(cuerpo)["messages"][-1]["content"]
++            except Exception as e:
++                return responder(self, 400, {"error": {"message": "JSON inválido: %s" % e}})
++            eco = ultimo[:300].replace("\n", " ")
++            responder(self, 200, {"choices": [{"message": {"role": "assistant", "content": "RESPUESTA[%s]" % eco}}]})
++
++    return IA
++
++
++def crear_wiki(log):
++    class Wiki(BaseHTTPRequestHandler):
++        def log_message(self, *a):
++            pass
++
++        def do_GET(self):
++            with open(log, "a", encoding="utf-8") as f:
++                f.write(self.requestline.split(" ")[1] + "\n")
++            partes = urlsplit(self.path)
++            if partes.path == "/w/rest.php/v1/search/page":
++                q = unquote(parse_qs(partes.query).get("q", [""])[0]).lower()
++                clave = None
++                if "historia de guatemala" in q:
++                    clave = "Historia_de_Guatemala"
++                elif "guatemala" in q:
++                    clave = "Guatemala"
++                elif "méxico" in q:
++                    clave = "México"
++                paginas = [{"id": 1, "key": clave, "title": clave.replace("_", " ")}] if clave else []
++                return responder(self, 200, {"pages": paginas})
++            if partes.path.startswith("/api/rest_v1/page/summary/"):
++                clave = unquote(partes.path[len("/api/rest_v1/page/summary/"):])
++                if clave in ARTICULOS:
++                    return responder(self, 200, {"type": "standard", "title": clave, "extract": ARTICULOS[clave]})
++            responder(self, 404, {"type": "https://mediawiki.org/wiki/HyperSwitch/errors/not_found"})
++
++    return Wiki
++
++
++def servir(puerto, handler):
++    srv = ThreadingHTTPServer(("127.0.0.1", puerto), handler)
++    srv.daemon_threads = True
++    threading.Thread(target=srv.serve_forever, daemon=True).start()
++
++
++if __name__ == "__main__":
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--modo-ia", default="ok")
++    ap.add_argument("--log-ia", default="/dev/null")
++    ap.add_argument("--log-wiki", default="/dev/null")
++    a = ap.parse_args()
++    servir(8081, crear_wiki(a.log_wiki))
++    if a.modo_ia != "ninguno":
++        servir(8080, crear_ia(a.modo_ia, a.log_ia))
++    while True:
++        time.sleep(3600)

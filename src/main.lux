@@ -1,56 +1,121 @@
+// =========================================================================
+// ia-lux · agente local (Qwen3-VL vía llama-server) + Wikipedia con lista blanca
+//
+// Permisos: SOLO consola, teclado y dos destinos de red. No usa `pide puente`:
+// el modelo se consulta con http_peticion (sandbox de red), sin lanzar `curl`.
+// La lógica pura y sus pruebas están en nucleo.lux.
+// =========================================================================
+
 pide consola
 pide teclado
 pide red "es.wikipedia.org:443"
-pide puente
+pide red "127.0.0.1:8080"
 
-funcion consultar_wiki(tema: texto) -> texto {
-    sea sub = "es."
-    sea dominio = "https://" + sub + "wikipedia.org"
-    sea ruta = "/api/rest_v1/page/summary/" + tema
-    sea hdrs: mapa<texto> = { "User-Agent": "ia-lux/0.1 (Termux)" }
-    sea res = http_peticion("GET", dominio + ruta, hdrs, "", 8000)
-    si res["ok"] == "verdadero" y res["estado"] == "200" {
-        sea datos = json_a_mapa(res["cuerpo"])
-        si contiene(datos, "extract") {
-            retorna datos["extract"]
+importar "nucleo.lux"
+
+fijo WIKI_BASE = "https://es.wikipedia.org"
+fijo MOTOR_BASE = "http://127.0.0.1:8080"
+fijo USER_AGENT = "ia-lux/0.2 (+https://github.com/carc3lt1/ia-lux)"
+fijo MAX_TOKENS = 100
+fijo TIMEOUT_IA_MS = 240000
+fijo TIMEOUT_WIKI_MS = 8000
+fijo MAX_CONSULTA_BYTES = 120
+fijo MAX_CONTEXTO_BYTES = 1200
+fijo MAX_LINEAS_VACIAS = 20
+
+fijo AYUDA = "Comandos: /ayuda  /web (activa o desactiva Wikipedia)  salir\nCualquier otro texto se consulta en Wikipedia y se resume con Qwen3-VL."
+
+funcion consultar_wiki(consulta: texto) -> texto {
+    sea hdrs: mapa<texto> = { "User-Agent": USER_AGENT, "Accept": "application/json" }
+
+    // 1) El artículo más relevante (admite preguntas y frases, no solo títulos exactos).
+    sea clave: texto = consulta
+    sea busq = http_peticion("GET", WIKI_BASE + "/w/rest.php/v1/search/page?limit=1&q=" + codificar_consulta(consulta), hdrs, "", TIMEOUT_WIKI_MS)
+    si busq["ok"] == "verdadero" y busq["estado"] == "200" {
+        sea encontrada: texto = extraer_clave_busqueda(busq["cuerpo"])
+        si encontrada != "" {
+            clave = encontrada
         }
+    }
+
+    // 2) Resumen del artículo. La clave se codifica UNA vez (nunca llega cruda a la URL).
+    sea res = http_peticion("GET", WIKI_BASE + "/api/rest_v1/page/summary/" + codificar_segmento(clave), hdrs, "", TIMEOUT_WIKI_MS)
+    si res["ok"] == "verdadero" y res["estado"] == "200" {
+        retorna recortar_utf8(extraer_resumen(res["cuerpo"]), MAX_CONTEXTO_BYTES)
     }
     retorna ""
 }
 
 funcion inferir_local(prompt: texto) -> texto {
-    sea msg_json = mapa_a_json({ "role": "user", "content": prompt })
-    sea cuerpo = "{\"messages\":[" + msg_json + "],\"max_tokens\":100,\"temperature\":0.6}"
-    sea ip_local = "127.0.0.1"
-    sea endpoint = "http://" + ip_local + ":8080/v1/chat/completions"
-    sea r = puente_ejecutar("curl", ["-s", "-X", "POST", endpoint, "-H", "Content-Type: application/json", "-d", cuerpo], "", 120000)
-    si r["salida"] != "" {
-        retorna json_ruta(r["salida"], "choices[0].message.content")
+    sea hdrs: mapa<texto> = { "Content-Type": "application/json" }
+    sea r = http_peticion("POST", MOTOR_BASE + "/v1/chat/completions", hdrs, construir_cuerpo(prompt, MAX_TOKENS), TIMEOUT_IA_MS)
+    si r["ok"] == "verdadero" y r["estado"] == "200" {
+        sea e: mapa<texto> = extraer_respuesta(r["cuerpo"])
+        si e["ok"] == "verdadero" {
+            retorna e["texto"]
+        }
+        retorna "⚠ " + e["texto"]
     }
-    retorna "Error puente (" + r["codigo"] + "): " + r["error"]
+    retorna "⚠ " + describir_fallo(campo(r, "estado"), campo(r, "error"), campo(r, "cuerpo"), TIMEOUT_IA_MS / 1000)
 }
 
-muestra "=== Agente IA-LUX activo (escribe 'salir' para terminar) ==="
+// Mensaje de arranque: ¿responde llama-server? (llama-server expone GET /health)
+funcion estado_motor() -> texto {
+    sea h: mapa<texto> = {}
+    sea r = http_peticion("GET", MOTOR_BASE + "/health", h, "", 3000)
+    si r["ok"] == "verdadero" y r["estado"] == "200" {
+        retorna "[Lux] Motor Qwen3-VL listo en 127.0.0.1:8080."
+    }
+    retorna "[Lux] Aviso: " + describir_fallo(campo(r, "estado"), campo(r, "error"), campo(r, "cuerpo"), TIMEOUT_IA_MS / 1000)
+}
+
+muestra "=== Agente IA-LUX activo (escribe /ayuda o 'salir') ==="
+muestra estado_motor()
+
 sea activo = verdadero
+sea web = verdadero
+sea vacias = 0
 
 mientras activo {
+    // La arena se reinicia en cada vuelta: aquí fuera solo viven booleanos y enteros.
     sea marca = memoria_marca()
     muestra "\nTu > "
-    sea entrada = recortar(leer())
+    sea entrada: texto = normalizar_consulta(leer(), MAX_CONSULTA_BYTES)
 
-    si entrada == "salir" {
-        activo = falso
-    } sino si entrada != "" {
-        muestra "[Lux] Consultando internet..."
-        sea contexto = consultar_wiki(entrada)
-        sea prompt_final = entrada
-        si contexto != "" {
-            muestra "[Lux] Dato web encontrado. Procesando con Qwen3-VL..."
-            prompt_final = "Dato real: " + contexto + "\nResume en 2 frases cortas en español:"
-        } sino {
-            muestra "[Lux] Procesando directo con Qwen3-VL..."
+    si entrada == "" {
+        // leer() devuelve "" tanto con Enter como con la entrada cerrada (Ctrl-D, tubería).
+        vacias = vacias + 1
+        si vacias >= MAX_LINEAS_VACIAS {
+            muestra "[Lux] Entrada cerrada. Saliendo."
+            activo = falso
         }
-        muestra "IA > " + inferir_local(prompt_final)
+    } sino {
+        vacias = 0
+        sea orden: texto = clasificar_orden(entrada)
+        si orden == "salir" {
+            activo = falso
+        } sino si orden == "ayuda" {
+            muestra AYUDA
+        } sino si orden == "web" {
+            web = no web
+            si web {
+                muestra "[Lux] Wikipedia ACTIVADA."
+            } sino {
+                muestra "[Lux] Wikipedia DESACTIVADA (solo modelo local)."
+            }
+        } sino {
+            sea contexto: texto = ""
+            si web {
+                muestra "[Lux] Consultando Wikipedia..."
+                contexto = consultar_wiki(entrada)
+            }
+            si contexto != "" {
+                muestra "[Lux] Dato web encontrado. Procesando con Qwen3-VL..."
+            } sino {
+                muestra "[Lux] Procesando directo con Qwen3-VL (puede tardar en el móvil)..."
+            }
+            muestra "IA > " + inferir_local(construir_prompt(entrada, contexto))
+        }
     }
     memoria_restaurar(marca)
 }

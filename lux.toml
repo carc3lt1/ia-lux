@@ -1,15 +1,15 @@
 [proyecto]
 nombre = "ia-lux"
-version = "0.1.0"
+version = "0.2.0"
 entrada = "src/main.lux"
 
 [seguridad]
 autor_firma = "CARC3LT"
+# Sin "puente": el agente ya no lanza procesos externos (antes usaba curl).
 permisos_permitidos = [
     "consola",
     "teclado",
-    "red",
-    "puente"
+    "red"
 ]
 
 [limites]

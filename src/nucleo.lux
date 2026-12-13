@@ -1,0 +1,295 @@
+// =========================================================================
+// ia-lux · núcleo puro (sin E/S, sin permisos)
+//
+// Todo lo que NO toca red ni teclado vive aquí para poder probarlo con:
+//     lux probar src/nucleo.lux
+// main.lux lo importa y solo añade la E/S (teclado, Wikipedia, llama-server).
+//
+// Nota: en Lux los textos se indexan por BYTES (no por caracteres). Por eso
+// la codificación y el recorte trabajan con a_bytes() y respetan UTF-8.
+// =========================================================================
+
+funcion campo(m: mapa<texto>, clave: texto) -> texto {
+    si contiene(m, clave) {
+        retorna m[clave]
+    }
+    retorna ""
+}
+
+// ---------- Codificación segura de URLs ----------
+
+funcion hex2(n: entero) -> texto {
+    retorna subcadena("0123456789ABCDEF", n / 16, n / 16 + 1) + subcadena("0123456789ABCDEF", n % 16, n % 16 + 1)
+}
+
+// Letras ASCII, dígitos y - . _ ~ (RFC 3986 "unreserved").
+funcion es_no_reservado(b: entero) -> booleano {
+    retorna (b >= 48 y b <= 57) o (b >= 65 y b <= 90) o (b >= 97 y b <= 122) o b == 45 o b == 46 o b == 95 o b == 126
+}
+
+// Codifica en porcentaje cada byte no reservado (UTF-8 incluido). Evita que la
+// entrada del usuario cambie la ruta/consulta: "/", "?", "#", "%", espacios...
+// `espacio` es lo que sustituye al espacio: "_" en rutas de Wikipedia, "%20" en consultas.
+funcion codificar(t: texto, espacio: texto) -> texto {
+    sea datos = a_bytes(t)
+    sea n: entero = longitud(datos)
+    sea salida: texto = ""
+    sea i: entero = 0
+    mientras i < n {
+        sea b: entero = datos[i]
+        si es_no_reservado(b) {
+            salida = salida + subcadena(t, i, i + 1)
+        } sino si b == 32 {
+            salida = salida + espacio
+        } sino {
+            salida = salida + "%" + hex2(b)
+        }
+        i = i + 1
+    }
+    retorna salida
+}
+
+funcion codificar_segmento(t: texto) -> texto {
+    retorna codificar(t, "_")
+}
+
+funcion codificar_consulta(t: texto) -> texto {
+    retorna codificar(t, "%20")
+}
+
+// ---------- Entrada del usuario ----------
+
+// Corta a `max_bytes` sin partir un carácter UTF-8 (0x80-0xBF son bytes de continuación).
+funcion recortar_utf8(t: texto, max_bytes: entero) -> texto {
+    sea datos = a_bytes(t)
+    sea n: entero = longitud(datos)
+    si n <= max_bytes {
+        retorna t
+    }
+    sea corte: entero = max_bytes
+    mientras corte > 0 y datos[corte] >= 128 y datos[corte] < 192 {
+        corte = corte - 1
+    }
+    retorna subcadena(t, 0, corte)
+}
+
+funcion normalizar_consulta(entrada: texto, max_bytes: entero) -> texto {
+    sea limpio: texto = reemplazar(entrada, "\t", " ")
+    limpio = reemplazar(limpio, "\r", " ")
+    limpio = recortar(limpio)
+    mientras contiene_texto(limpio, "  ") {
+        limpio = reemplazar(limpio, "  ", " ")
+    }
+    retorna recortar(recortar_utf8(limpio, max_bytes))
+}
+
+// "salir" | "ayuda" | "web" | "" (no es una orden: es una pregunta).
+funcion clasificar_orden(entrada: texto) -> texto {
+    sea m: texto = a_minusculas(recortar(entrada))
+    si m == "salir" o m == "/salir" o m == "exit" {
+        retorna "salir"
+    }
+    si m == "/ayuda" {
+        retorna "ayuda"
+    }
+    si m == "/web" {
+        retorna "web"
+    }
+    retorna ""
+}
+
+// ---------- Petición al motor (llama-server, API compatible con OpenAI) ----------
+
+funcion construir_cuerpo(prompt: texto, max_tokens: entero) -> texto {
+    sea sistema: texto = mapa_a_json({ "role": "system", "content": "Eres un asistente breve. Responde siempre en español neutro, claro y sin rodeos." })
+    sea usuario: texto = mapa_a_json({ "role": "user", "content": prompt })
+    retorna "{\"messages\":[" + sistema + "," + usuario + "],\"max_tokens\":" + a_texto(max_tokens) + ",\"temperature\":0.6,\"stream\":false}"
+}
+
+funcion construir_prompt(entrada: texto, contexto: texto) -> texto {
+    si contexto == "" {
+        retorna entrada
+    }
+    retorna "Tema: " + entrada + "\nDato real de Wikipedia: " + contexto + "\nUsando solo ese dato, responde en 2 frases cortas en español:"
+}
+
+// Mensaje de error que llama-server devuelve como {"error":{"message":"..."}}.
+funcion mensaje_error_servidor(cuerpo: texto) -> texto {
+    sea msg: texto = "respuesta no válida (no es el JSON esperado)"
+    intentar {
+        msg = json_ruta(cuerpo, "error.message")
+    } capturar e {
+        msg = "respuesta no válida (no es el JSON esperado)"
+    }
+    retorna msg
+}
+
+// Devuelve { ok: "verdadero"|"falso", texto: ... }. Nunca lanza.
+funcion extraer_respuesta(cuerpo: texto) -> mapa<texto> {
+    sea res: mapa<texto> = {}
+    res["ok"] = "falso"
+    res["texto"] = mensaje_error_servidor(cuerpo)
+    intentar {
+        sea txt: texto = recortar(json_ruta(cuerpo, "choices.0.message.content"))
+        // Por si el modelo emite su razonamiento entre <think>...</think>.
+        si contiene_texto(txt, "</think>") {
+            sea partes: lista<texto> = dividir(txt, "</think>")
+            txt = recortar(partes[longitud(partes) - 1])
+        }
+        si txt == "" {
+            res["texto"] = "el modelo devolvió una respuesta vacía"
+        } sino {
+            res["ok"] = "verdadero"
+            res["texto"] = txt
+        }
+    } capturar e {
+        res["ok"] = "falso"
+    }
+    retorna res
+}
+
+// Traduce un fallo de http_peticion a un mensaje accionable.
+funcion describir_fallo(estado: texto, error: texto, cuerpo: texto, timeout_s: entero) -> texto {
+    sea e: texto = a_minusculas(error)
+    si estado == "503" {
+        retorna "el motor aún está cargando el modelo; espera unos segundos y repite"
+    }
+    si contiene_texto(e, "refused") {
+        retorna "no hay ningún motor escuchando en 127.0.0.1:8080. Inícialo en otra sesión de Termux con: bash scripts/iniciar_motor.sh"
+    }
+    si contiene_texto(e, "temporarily unavailable") o contiene_texto(e, "timed out") o contiene_texto(e, "timeout") {
+        retorna "el modelo tardó más de " + a_texto(timeout_s) + " s en responder (el móvil puede estar corto de RAM/CPU). Prueba una pregunta más corta o baja MAX_TOKENS en src/main.lux"
+    }
+    si estado != "" y estado != "0" y estado != "200" {
+        retorna "el motor respondió HTTP " + estado + ": " + mensaje_error_servidor(cuerpo)
+    }
+    retorna "no se pudo contactar al motor: " + error
+}
+
+// ---------- Wikipedia ----------
+
+// Primer resultado de /w/rest.php/v1/search/page -> clave del artículo ("" si no hay).
+funcion extraer_clave_busqueda(cuerpo: texto) -> texto {
+    sea clave: texto = ""
+    intentar {
+        clave = recortar(json_ruta(cuerpo, "pages.0.key"))
+    } capturar e {
+        clave = ""
+    }
+    retorna clave
+}
+
+// Extracto de /api/rest_v1/page/summary/<clave>; "" si falta o es una página de desambiguación.
+funcion extraer_resumen(cuerpo: texto) -> texto {
+    sea extracto: texto = ""
+    intentar {
+        sea tipo: texto = ""
+        intentar {
+            tipo = json_ruta(cuerpo, "type")
+        } capturar e1 {
+            tipo = ""
+        }
+        si tipo != "disambiguation" {
+            extracto = recortar(json_ruta(cuerpo, "extract"))
+        }
+    } capturar e {
+        extracto = ""
+    }
+    retorna extracto
+}
+
+// ---------- Pruebas (lux probar src/nucleo.lux) ----------
+
+funcion prueba_codificar_urls() {
+    afirmar_igual(codificar_segmento("Guatemala"), "Guatemala")
+    afirmar_igual(codificar_segmento("historia de guatemala"), "historia_de_guatemala")
+    afirmar_igual(codificar_segmento("México"), "M%C3%A9xico")
+    afirmar_igual(codificar_segmento("a/b?c#d%e"), "a%2Fb%3Fc%23d%25e")
+    afirmar_igual(codificar_segmento("../../etc/passwd"), "..%2F..%2Fetc%2Fpasswd")
+    afirmar_igual(codificar_segmento("AC/DC (banda)"), "AC%2FDC_%28banda%29")
+    afirmar_igual(codificar_consulta("¿qué es la ñ?"), "%C2%BFqu%C3%A9%20es%20la%20%C3%B1%3F")
+    afirmar_igual(codificar_consulta("a&b=c"), "a%26b%3Dc")
+    afirmar_igual(codificar_segmento(""), "")
+}
+
+funcion prueba_recorte_utf8() {
+    afirmar_igual(recortar_utf8("México", 3), "Mé")
+    afirmar_igual(recortar_utf8("México", 2), "M")
+    afirmar_igual(recortar_utf8("México", 99), "México")
+    afirmar_igual(recortar_utf8("ñandú", 1), "")
+    afirmar_igual(recortar_utf8("abc", 0), "")
+}
+
+funcion prueba_normalizar_consulta() {
+    afirmar_igual(normalizar_consulta("  hola \t  mundo  ", 50), "hola mundo")
+    afirmar_igual(normalizar_consulta("", 50), "")
+    afirmar_igual(normalizar_consulta("   ", 50), "")
+    afirmar_igual(normalizar_consulta("México lindo", 3), "Mé")
+}
+
+funcion prueba_clasificar_orden() {
+    afirmar_igual(clasificar_orden("salir"), "salir")
+    afirmar_igual(clasificar_orden("  SALIR "), "salir")
+    afirmar_igual(clasificar_orden("/salir"), "salir")
+    afirmar_igual(clasificar_orden("exit"), "salir")
+    afirmar_igual(clasificar_orden("/ayuda"), "ayuda")
+    afirmar_igual(clasificar_orden("/web"), "web")
+    afirmar_igual(clasificar_orden("ayuda"), "")
+    afirmar_igual(clasificar_orden("quiero salir de dudas"), "")
+}
+
+funcion prueba_cuerpo_json_ida_y_vuelta() {
+    sea raro: texto = "Dijo \"hola\"\ny\\adiós, ñandú 🙂"
+    sea cuerpo: texto = construir_cuerpo(raro, 100)
+    afirmar_igual(json_ruta(cuerpo, "messages.1.content"), raro)
+    afirmar_igual(json_ruta(cuerpo, "messages.1.role"), "user")
+    afirmar_igual(json_ruta(cuerpo, "messages.0.role"), "system")
+    afirmar_igual(json_ruta(cuerpo, "max_tokens"), "100")
+    afirmar_igual(json_ruta(cuerpo, "stream"), "false")
+}
+
+funcion prueba_construir_prompt() {
+    afirmar_igual(construir_prompt("hola", ""), "hola")
+    sea p: texto = construir_prompt("guatemala", "País de Centroamérica.")
+    afirmar(contiene_texto(p, "Tema: guatemala"), "incluye el tema")
+    afirmar(contiene_texto(p, "País de Centroamérica."), "incluye el dato")
+}
+
+funcion prueba_extraer_respuesta() {
+    sea ok: mapa<texto> = extraer_respuesta("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"  Hola mundo  \"}}]}")
+    afirmar_igual(ok["ok"], "verdadero")
+    afirmar_igual(ok["texto"], "Hola mundo")
+
+    sea pensado: mapa<texto> = extraer_respuesta("{\"choices\":[{\"message\":{\"content\":\"<think>dudando</think>\\n\\nRespuesta final\"}}]}")
+    afirmar_igual(pensado["texto"], "Respuesta final")
+
+    sea sin_texto: mapa<texto> = extraer_respuesta("{\"choices\":[{\"message\":{\"content\":\"\"}}]}")
+    afirmar_igual(sin_texto["ok"], "falso")
+    afirmar(contiene_texto(sin_texto["texto"], "vacía"), "avisa de respuesta vacía")
+
+    sea err: mapa<texto> = extraer_respuesta("{\"error\":{\"code\":503,\"message\":\"Loading model\"}}")
+    afirmar_igual(err["ok"], "falso")
+    afirmar_igual(err["texto"], "Loading model")
+
+    sea basura: mapa<texto> = extraer_respuesta("<html>no es json</html>")
+    afirmar_igual(basura["ok"], "falso")
+    afirmar(contiene_texto(basura["texto"], "no válida"), "JSON roto no tumba el programa")
+}
+
+funcion prueba_describir_fallo() {
+    afirmar(contiene_texto(describir_fallo("0", "error al conectar 'http://127.0.0.1:8080/x': Connection refused (os error 111)", "", 240), "iniciar_motor.sh"), "motor apagado")
+    afirmar(contiene_texto(describir_fallo("0", "error leyendo respuesta HTTP: Resource temporarily unavailable (os error 11)", "", 240), "240 s"), "timeout")
+    afirmar(contiene_texto(describir_fallo("503", "", "", 240), "cargando"), "503")
+    afirmar(contiene_texto(describir_fallo("500", "", "{\"error\":{\"message\":\"boom\"}}", 240), "HTTP 500: boom"), "5xx con mensaje")
+    afirmar(contiene_texto(describir_fallo("0", "algo raro", "", 240), "algo raro"), "genérico")
+}
+
+funcion prueba_wikipedia() {
+    afirmar_igual(extraer_clave_busqueda("{\"pages\":[{\"id\":1,\"key\":\"Historia_de_Guatemala\",\"title\":\"Historia de Guatemala\"}]}"), "Historia_de_Guatemala")
+    afirmar_igual(extraer_clave_busqueda("{\"pages\":[]}"), "")
+    afirmar_igual(extraer_clave_busqueda("no es json"), "")
+    afirmar_igual(extraer_resumen("{\"type\":\"standard\",\"title\":\"Guatemala\",\"extract\":\"Guatemala es un país.\"}"), "Guatemala es un país.")
+    afirmar_igual(extraer_resumen("{\"type\":\"disambiguation\",\"extract\":\"Hola puede referirse a:\"}"), "")
+    afirmar_igual(extraer_resumen("{\"type\":\"standard\"}"), "")
+    afirmar_igual(extraer_resumen("<html>"), "")
+}

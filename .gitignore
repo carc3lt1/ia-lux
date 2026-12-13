@@ -3,3 +3,6 @@ modelos/
 *.wasm
 *.luxb
 target/
+dist/
+*.log
+__pycache__/
