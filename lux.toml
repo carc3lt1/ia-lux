@@ -8,8 +8,7 @@ autor_firma = "CARC3LT"
 permisos_permitidos = [
     "consola",
     "teclado",
-    "red:127.0.0.1:8080",
-    "red:es.wikipedia.org:443"
+    "red"
 ]
 
 [limites]
@@ -17,4 +16,4 @@ max_memoria_mb = 32
 max_combustible = 50000000
 
 [perfil.prod]
-optimizar = true
+max_memoria_mb = 16
