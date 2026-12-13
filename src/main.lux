@@ -5,8 +5,8 @@ pide red "es.wikipedia.org:443"
 
 funcion consultar_wiki(tema: texto) -> texto {
     sea url = "https://wikipedia.org{tema}"
-    sea res = http_obtener(url)
-    si res["estado"] == "200" {
+    sea res = http_peticion("GET", url, {}, "", 8000)
+    si res["ok"] == "verdadero" y res["estado"] == "200" {
         retorna json_ruta(res["cuerpo"], "extract")
     }
     retorna ""
@@ -28,7 +28,7 @@ sea activo = verdadero
 mientras activo {
     sea marca = memoria_marca()
     muestra "\nTu > "
-    sea entrada = recortar(leer_linea())
+    sea entrada = recortar(leer())
 
     si entrada == "salir" {
         activo = falso

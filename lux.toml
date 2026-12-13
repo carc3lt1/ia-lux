@@ -2,9 +2,9 @@
 nombre = "ia-lux"
 version = "0.1.0"
 entrada = "src/main.lux"
-autor = "CARC3LT"
 
 [seguridad]
+autor_firma = "CARC3LT"
 permisos_permitidos = [
     "consola",
     "teclado",
@@ -13,8 +13,8 @@ permisos_permitidos = [
 ]
 
 [limites]
-memoria_max_mb = 32
-combustible_max = 50000000
+max_memoria_mb = 32
+max_combustible = 50000000
 
 [perfil.prod]
 optimizar = true
