@@ -10,8 +10,9 @@ funcion consultar_wiki(tema: texto) -> texto {
     sea hdrs: mapa<texto> = { "User-Agent": "ia-lux/0.1 (Termux)" }
     sea res = http_peticion("GET", dominio + ruta, hdrs, "", 8000)
     si res["ok"] == "verdadero" y res["estado"] == "200" {
-        si contiene(res["cuerpo"], "\"extract\":") {
-            retorna json_ruta(res["cuerpo"], "extract")
+        sea datos = json_a_mapa(res["cuerpo"])
+        si contiene(datos, "extract") {
+            retorna datos["extract"]
         }
     }
     retorna ""
