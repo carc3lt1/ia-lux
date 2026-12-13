@@ -4,7 +4,7 @@ pide red "127.0.0.1:8080"
 pide red "es.wikipedia.org:443"
 
 funcion consultar_wiki(tema: texto) -> texto {
-    sea url = "https://wikipedia.org{tema}"
+    sea url = "https://wikipedia.org" + tema
     sea res = http_peticion("GET", url, {}, "", 8000)
     si res["ok"] == "verdadero" y res["estado"] == "200" {
         retorna json_ruta(res["cuerpo"], "extract")
