@@ -14,7 +14,7 @@ funcion consultar_wiki(tema: texto) -> texto {
 
 funcion inferir_local(prompt: texto) -> texto {
     sea cabeceras: mapa<texto> = { "Content-Type": "application/json" }
-    sea cuerpo = "{\"prompt\":\"${prompt}\",\"n_predict\":200,\"temperature\":0.6}"
+    sea cuerpo = "{\"prompt\":\"" + prompt + "\",\"n_predict\":200,\"temperature\":0.6}"
     sea r = http_peticion("POST", "http://127.0.0", cabeceras, cuerpo, 30000)
     si r["ok"] == "verdadero" {
         retorna json_ruta(r["cuerpo"], "content")
@@ -36,7 +36,7 @@ mientras activo {
         sea contexto = consultar_wiki(entrada)
         sea prompt_final = entrada
         si contexto != "" {
-            prompt_final = "Contexto real de internet: ${contexto}\nUsuario pregunta: ${entrada}\nResponde claro y breve:"
+            prompt_final = "Contexto: " + contexto + " | Pregunta: " + entrada + " | Responde breve:"
         }
         muestra "IA > " + inferir_local(prompt_final)
     }
