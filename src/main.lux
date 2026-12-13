@@ -20,14 +20,14 @@ funcion consultar_wiki(tema: texto) -> texto {
 
 funcion inferir_local(prompt: texto) -> texto {
     sea msg_json = mapa_a_json({ "role": "user", "content": prompt })
-    sea cuerpo = "{\"messages\":[" + msg_json + "],\"max_tokens\":150,\"temperature\":0.6}"
-    sea host = "http://127.0.0" + ".1:8080"
-    sea endpoint = host + "/v1/chat/completions"
+    sea cuerpo = "{\"messages\":[" + msg_json + "],\"max_tokens\":100,\"temperature\":0.6}"
+    sea ip_local = "127.0.0.1"
+    sea endpoint = "http://" + ip_local + ":8080/v1/chat/completions"
     sea r = puente_ejecutar("curl", ["-s", "-X", "POST", endpoint, "-H", "Content-Type: application/json", "-d", cuerpo], "", 120000)
-    si r["ok"] == "verdadero" {
+    si r["salida"] != "" {
         retorna json_ruta(r["salida"], "choices[0].message.content")
     }
-    retorna "Error puente: " + r["error"]
+    retorna "Error puente (" + r["codigo"] + "): " + r["error"]
 }
 
 muestra "=== Agente IA-LUX activo (escribe 'salir' para terminar) ==="
