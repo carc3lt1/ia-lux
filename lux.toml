@@ -1,0 +1,20 @@
+[proyecto]
+nombre = "ia-lux"
+version = "0.1.0"
+entrada = "src/main.lux"
+autor = "CARC3LT"
+
+[seguridad]
+permisos_permitidos = [
+    "consola",
+    "teclado",
+    "red:127.0.0.1:8080",
+    "red:es.wikipedia.org:443"
+]
+
+[limites]
+memoria_max_mb = 32
+combustible_max = 50000000
+
+[perfil.prod]
+optimizar = true
