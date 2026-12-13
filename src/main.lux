@@ -8,7 +8,7 @@ funcion consultar_wiki(tema: texto) -> texto {
     sea dominio = "https://" + sub + "wikipedia.org"
     sea ruta = "/api/rest_v1/page/summary/" + tema
     sea hdrs: mapa<texto> = { "User-Agent": "ia-lux/0.1 (Termux)" }
-    sea res = http_peticion("GET", dominio + ruta, hdrs, "", 8000)
+    sea res = http_peticion("GET", dominio + ruta, hdrs, "", 10000)
     si res["ok"] == "verdadero" y res["estado"] == "200" {
         sea datos = json_a_mapa(res["cuerpo"])
         si contiene(datos, "extract") {
@@ -21,9 +21,9 @@ funcion consultar_wiki(tema: texto) -> texto {
 funcion inferir_local(prompt: texto) -> texto {
     sea cabeceras: mapa<texto> = { "Content-Type": "application/json" }
     sea msg_json = mapa_a_json({ "role": "user", "content": prompt })
-    sea cuerpo = "{\"messages\":[" + msg_json + "],\"max_tokens\":220,\"temperature\":0.6}"
+    sea cuerpo = "{\"messages\":[" + msg_json + "],\"max_tokens\":120,\"temperature\":0.6}"
     sea host_local = "http://127.0.0.1:8080"
-    sea r = http_peticion("POST", host_local + "/v1/chat/completions", cabeceras, cuerpo, 60000)
+    sea r = http_peticion("POST", host_local + "/v1/chat/completions", cabeceras, cuerpo, 120000)
     si r["ok"] == "verdadero" y r["estado"] == "200" {
         retorna json_ruta(r["cuerpo"], "choices[0].message.content")
     }
