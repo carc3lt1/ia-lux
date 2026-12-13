@@ -4,8 +4,9 @@ pide red "127.0.0.1:8080"
 pide red "es.wikipedia.org:443"
 
 funcion consultar_wiki(tema: texto) -> texto {
-    sea url = "https://wikipedia.org" + tema
-    sea res = http_peticion("GET", url, {}, "", 8000)
+    sea dominio = "https://wikipedia.org"
+    sea ruta = "/api/rest_v1/page/summary/" + tema
+    sea res = http_peticion("GET", dominio + ruta, {}, "", 8000)
     si res["ok"] == "verdadero" y res["estado"] == "200" {
         retorna json_ruta(res["cuerpo"], "extract")
     }
@@ -15,7 +16,8 @@ funcion consultar_wiki(tema: texto) -> texto {
 funcion inferir_local(prompt: texto) -> texto {
     sea cabeceras: mapa<texto> = { "Content-Type": "application/json" }
     sea cuerpo = "{\"prompt\":\"" + prompt + "\",\"n_predict\":200,\"temperature\":0.6}"
-    sea r = http_peticion("POST", "http://127.0.0", cabeceras, cuerpo, 30000)
+    sea host_local = "http://127.0.0.1:8080"
+    sea r = http_peticion("POST", host_local + "/completion", cabeceras, cuerpo, 30000)
     si r["ok"] == "verdadero" {
         retorna json_ruta(r["cuerpo"], "content")
     }
