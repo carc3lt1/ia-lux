@@ -25,7 +25,8 @@ funcion consultar_wiki(tema: texto) -> texto {
 funcion inferir_local(prompt: texto) -> texto {
     sea msg_json = mapa_a_json({ "role": "user", "content": prompt })
     sea cuerpo = "{\"messages\":[" + msg_json + "],\"max_tokens\":150,\"temperature\":0.6}"
-    sea r = puente_ejecutar("curl", ["-s", "-X", "POST", "http://127.0.0", "-H", "Content-Type: application/json", "-d", cuerpo])
+    sea url_local = "http://127.0.0" + ".1:8080/v1/chat/completions"
+    sea r = puente_ejecutar("curl", ["-s", "-X", "POST", url_local, "-H", "Content-Type: application/json", "-d", cuerpo])
     si r["exito"] == "verdadero" {
         retorna json_ruta(r["salida"], "choices[0].message.content")
     }
