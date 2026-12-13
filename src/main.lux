@@ -12,11 +12,7 @@ funcion consultar_wiki(tema: texto) -> texto {
     si res["ok"] == "verdadero" y res["estado"] == "200" {
         sea datos = json_a_mapa(res["cuerpo"])
         si contiene(datos, "extract") {
-            sea ext = datos["extract"]
-            si longitud(ext) > 400 {
-                retorna subtexto(ext, 0, 400)
-            }
-            retorna ext
+            retorna datos["extract"]
         }
     }
     retorna ""
