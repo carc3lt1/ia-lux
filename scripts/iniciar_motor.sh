@@ -4,4 +4,4 @@ MMPROJ="$HOME/proyectos/ia-lux/modelos/mmproj-F16.gguf"
 
 llama-server -m "$MODELO" --mmproj "$MMPROJ" \
   --host 127.0.0.1 --port 8080 \
-  --no-mmap -t 6 -c 2048
+  --mmap 0 -t 6 -c 2048

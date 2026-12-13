@@ -4,9 +4,11 @@ pide red "127.0.0.1:8080"
 pide red "es.wikipedia.org:443"
 
 funcion consultar_wiki(tema: texto) -> texto {
-    sea dominio = "https://wikipedia.org"
+    sea sub = "es."
+    sea dominio = "https://" + sub + "wikipedia.org"
     sea ruta = "/api/rest_v1/page/summary/" + tema
-    sea res = http_peticion("GET", dominio + ruta, {}, "", 8000)
+    sea hdrs: mapa<texto> = { "User-Agent": "ia-lux/0.1 (Termux)" }
+    sea res = http_peticion("GET", dominio + ruta, hdrs, "", 8000)
     si res["ok"] == "verdadero" y res["estado"] == "200" {
         retorna json_ruta(res["cuerpo"], "extract")
     }
