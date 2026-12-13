@@ -8,7 +8,8 @@ autor_firma = "CARC3LT"
 permisos_permitidos = [
     "consola",
     "teclado",
-    "red"
+    "red",
+    "puente"
 ]
 
 [limites]
